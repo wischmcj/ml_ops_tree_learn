@@ -12,15 +12,18 @@ import pandas as pd
 import open3d as o3d
 import matplotlib.pyplot as plt
 
-import tree_learn as tl
-from tree_learn.dataset import TreeDataset
-from tree_learn.model import TreeLearn
-from tree_learn.util import (munch_to_dict, build_dataloader, get_root_logger, load_checkpoint, ensemble, 
+# A local copy of tree learn is used here to
+#   allow for customizations
+import TreeLearn.tree_learn as tl
+from   TreeLearn.tree_learn.dataset import TreeDataset
+from   TreeLearn.tree_learn.model import TreeLearn
+from   TreeLearn.tree_learn.util import (munch_to_dict, build_dataloader, get_root_logger, load_checkpoint, ensemble, 
                              get_coords_within_shape, get_hull_buffer, get_hull, get_cluster_means,
                              propagate_preds, save_treewise, load_data, save_data, make_labels_consecutive, 
                              get_config, generate_tiles, assign_remaining_points_nearest_neighbor,
                              get_pointwise_preds, get_instances, propagate_preds_hash_full, propagate_preds_hash_vox)
 from numpy import array as arr
+
 TREE_CLASS_IN_PYTORCH_DATASET = 0
 NON_TREES_LABEL_IN_GROUPING = 0
 NOT_ASSIGNED_LABEL_IN_GROUPING = -1
@@ -28,6 +31,14 @@ START_NUM_PREDS = 1
 
 INSTANCE_LABEL_IGNORE_IN_RAW_DATA = -1 # label for unlabeled in raw data
 NON_TREE_CLASS_IN_RAW_DATA = 0 # label for non-trees in raw data
+
+## Setting working dir to allow calling local TreeLearn code
+print("Initial CWD:", os.getcwd())
+cwd_dir = os.path.basename(os.getcwd())
+if cwd_dir == 'scripts':
+    os.chdir('..')
+elif cwd_dir != 'ml_ops_tree_learn':
+    print('**** WARNING: Not in ml_ops_tree_learn directory ****')
 
 
 def join_pcds(pcds, config):
@@ -418,7 +429,6 @@ def load_indv_trees(config,
             #     o3d.io.write_point_cloud(f'{config.indv_tree_dir}/gr_100M_lt_500M_joined_{sub_dir}.pcd',pcds[0])
     return indv_tree_metrics
     
-
 def load_results(config
                  ,requested_metrics: list[str]
                  ,**kwargs):

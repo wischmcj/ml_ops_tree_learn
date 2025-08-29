@@ -47,3 +47,4 @@ ansible/local_ansible.cfg
 
 venv/*
 TreeLearn/*
+my_blk_ex.blk
