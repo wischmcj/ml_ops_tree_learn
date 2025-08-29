@@ -110,8 +110,11 @@ def config_processing(config,
     """
         This is just a copy of the pipeline run code after ensemble results
     """
+    logger = get_root_logger(os.path.join(documentation_dir, 'log_pipeline.txt'))
+
     ### SETUP OF CONFIG VARIABLES ###
-    config.plot_name = os.path.basename(config.forest_path)[:-4]
+    plot_name = os.path.basename(config.forest_path)[:-4]
+    config.plot_name = plot_name
     set_config_dirs(config)
     globals().update(config)
 
@@ -123,23 +126,14 @@ def config_processing(config,
     results_dir_name = getattr(config.save_cfg, 'results_dir', 'results')
     results_dir = os.path.join(base_dir, results_dir_name)
 
-    logger = get_root_logger(os.path.join(documentation_dir, 'log_pipeline.txt'))
     logger.info(pprint.pformat(munch_to_dict(config), indent=2))
     logger.info(f'base_dir: {base_dir}')
 
-    logger.info( {f'base_dir: {base_dir}, \n'
-            f'results_dir_name: {results_dir_name}, \n'
-            f'results_dir: {results_dir}, \n'
-            f'documentation_dir: {documentation_dir}, \n'
-            f'unvoxelized_data_dir: {unvoxelized_data_dir}, \n'
-            f'voxelized_data_dir: {voxelized_data_dir}, \n'
-            f'tiles_dir: {tiles_dir}'})
+    to_log = [base_dir, results_dir_name, results_dir, documentation_dir, unvoxelized_data_dir, voxelized_data_dir, tiles_dir]
+    logger.info('Final config dirs:', [f'{member}' for member in to_log])
 
-    os.makedirs(documentation_dir, exist_ok=True)
-    os.makedirs(unvoxelized_data_dir, exist_ok=True)
-    os.makedirs(voxelized_data_dir, exist_ok=True)
-    os.makedirs(tiles_dir, exist_ok=True)
-    os.makedirs(results_dir, exist_ok=True)
+    to_create = [documentation_dir, unvoxelized_data_dir, voxelized_data_dir, tiles_dir, results_dir]
+    for dir in to_create: os.makedirs(dir, exist_ok=True)
 
     # # documentation
     if config_path is not None:
