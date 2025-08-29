@@ -249,15 +249,41 @@ def draw_polygon(df):
     df.plot()
     plt.show()
 
-def las_to_attrs(las_file):
-    x = las_file.X * las_file.header.scales[0] + las_file.header.offsets[0]
-    y = las_file.Y * las_file.header.scales[1] + las_file.header.offsets[1]
-    z = las_file.Z * las_file.header.scales[2] + las_file.header.offsets[2]
+def las_to_attrs(las_file, header=None, terrain_or_veg_only = True):
+    print(f'converting las file to attrs')
+    if header is None:
+        header = las_file.header
+    x = las_file.X * header.scales[0] + header.offsets[0]
+    y = las_file.Y * header.scales[1] + header.offsets[1]
+    z = las_file.Z * header.scales[2] + header.offsets[2]
     red = las_file.red
     blue = las_file.blue
     green = las_file.green
     points = np.vstack((x, y, z)).T
     colors = np.vstack((red, blue, green)).T
+    print(f'Basic attrs extracted from data')
+    if hasattr(las_file, 'treeID') and hasattr(las_file, 'classification'):
+        print(f'Extracting treeID and classification')
+        treeID = np.array(las_file.treeID)
+        classes = np.array(las_file.classification)
+
+        if terrain_or_veg_only:
+            tree_mask = treeID != 0
+            non_tree_mask = np.isin(classes, [1, 2]) # terrain or vegetation according to For-Instance labeling convention (https://zenodo.org/records/8287792)
+            unlabeled_mask = np.logical_not(tree_mask) & np.logical_not(non_tree_mask)
+            assert (tree_mask & non_tree_mask & unlabeled_mask).sum() == 0
+            
+            labels = np.ones(len(points))
+            labels[tree_mask] = treeID[tree_mask]
+            labels[non_tree_mask] = NON_TREE_CLASS_IN_RAW_DATA
+            labels[unlabeled_mask] = INSTANCE_LABEL_IGNORE_IN_RAW_DATA
+        else:
+            labels = np.array(treeID, classes).T
+        labels_by_row = labels[:,np.newaxis]
+
+        data = np.hstack([points,colors, labels_by_row])
+    else:
+        data = np.hstack([points,colors])
     return points, colors
 
 def load_data_custom(path,
@@ -275,40 +301,31 @@ def load_data_custom(path,
         print(f'Reading in {path}')
         with laspy.open(path) as f:
             if f.header.point_count> 100_000_000:
-                all_pts = []
+                all_data = []
                 print(f'{f.header.point_count=} points in file, file is too large. reading in every {reduction_factor}th row')
-                new_path = path.replace('.las', f'_reduced_{reduction_factor}.las').replace('.laz', f'_reduced_{reduction_factor}.laz')
+                new_path = path.replace('.las', f'_reduced_{reduction_factor}_filtered.las').replace('.laz', f'_reduced_{reduction_factor}_filtered.laz')    
+                for points in f.chunk_iterator(10_000_000):
+                    points =points[::reduction_factor]
+                    chunk_data = las_to_attrs(points, header=f.header)
+                    all_data.append(chunk_data)
+                data = np.vstack(all_data)
                 new_pcd = laspy.create(point_format=f.header.point_format)
+                new_pcd.x = data[:, 0]
+                new_pcd.y = data[:, 1]
+                new_pcd.z = data[:, 2]
+                new_pcd.red = data[:, 3]
+                new_pcd.blue = data[:, 4]
+                new_pcd.green = data[:, 5]
                 new_pcd.write(new_path)
-                with laspy.open(new_path, mode='a') as las_appender:
-                    for points in f.chunk_iterator(1_000_000):
-                        las_appender.append_points(points)
                 path = new_path
-
-            las_file = laspy.read(path)
-            points, colors = las_to_attrs(las_file)
+                las_file = laspy.read(path)
+            else:
+                las_file = laspy.read(path)
+                data = las_to_attrs(las_file)
                 
         print(f'Extracting attrs from data from {path}')
         
-        print(f'Basic attrs extracted from data from {path}')
-        if hasattr(las_file, 'treeID') and hasattr(las_file, 'classification'):
-            print(f'Extracting treeID and classification from {path}')
-            treeID = np.array(las_file.treeID)
-            classes = np.array(las_file.classification)
-
-            tree_mask = treeID != 0
-            non_tree_mask = np.isin(classes, [1, 2]) # terrain or vegetation according to For-Instance labeling convention (https://zenodo.org/records/8287792)
-            unlabeled_mask = np.logical_not(tree_mask) & np.logical_not(non_tree_mask)
-            assert (tree_mask & non_tree_mask & unlabeled_mask).sum() == 0
-            
-            labels = np.ones(len(points))
-            labels[tree_mask] = treeID[tree_mask]
-            labels[non_tree_mask] = NON_TREE_CLASS_IN_RAW_DATA
-            labels[unlabeled_mask] = INSTANCE_LABEL_IGNORE_IN_RAW_DATA
-
-            data = np.hstack([points,colors, labels[:,np.newaxis]])
-        else:
-            data = np.hstack([points,colors])
+        
     elif path.endswith('txt'):
         data = pd.read_csv(path, delimiter=' ').to_numpy()
     
