@@ -88,6 +88,7 @@ def join_pcds(pcds, config):
     return pcds
 
 def set_config_dirs(config, override_dir=None):
+
     base_dir = os.path.dirname(os.path.dirname(config.forest_path))
     if override_dir:
         old_base_dir = base_dir
@@ -288,6 +289,7 @@ def las_to_attrs(las_file, header=None, terrain_or_veg_only = True):
 
 def load_data_custom(path,
                     npz_attrs = None,
+                    filter_tree_ids = True,
                     reduction_factor = 4):
     assert path.endswith('npy') or path.endswith('npz') or path.endswith('las') or path.endswith('laz') or path.endswith('txt')
     if path.endswith('npy'):
@@ -567,6 +569,7 @@ def draw_results():
     
 def read_in_pointwise(config, results_dir):
     data=np.load(f'{results_dir}/results/pointwise_results/pointwise_results.npz')
+    print(data.keys())
     coords  = data.get('coords')
     offset_predictions  = data.get('offset_predictions')
     offset_labels  = data.get('offset_labels')
@@ -577,15 +580,45 @@ def read_in_pointwise(config, results_dir):
     input_feats  = data.get('input_feats')
     instance_preds  = data.get('instance_preds')
     instance_preds_after_initial_clustering = data.get('instance_preds_after_initial_clustering')
-    return coords, offset_predictions, offset_labels, semantic_prediction_logits, semantic_labels, instance_labels, backbone_feats, input_feats, instance_preds, instance_preds_after_initial_clustering
+    return data, coords, offset_predictions, offset_labels, semantic_prediction_logits, semantic_labels, instance_labels, backbone_feats, input_feats, instance_preds, instance_preds_after_initial_clustering
+
+def color_coords_by_preds(coords, cvar):
+    import open3d as o3d
+    from matplotlib import pyplot as plt
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(coords)
+    cvar = instance_preds
+    density_colors = plt.get_cmap('plasma')((cvar - cvar.min()) / (cvar.max() - cvar.min()))
+    density_colors = density_colors[:, :3]
+    pcd.colors = o3d.utility.Vector3dVector(density_colors)
+    # color_continuous_map(pcd, labels)
+    o3d.visualization.draw_geometries([pcd])
+
 
 if __name__ == "__main__":
-    results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR/pipeline/'
+    # results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR/pipeline/'
     
-    pcd = file_to_o3d(f'{results_dir}/results/individual_trees/non_trees.las',
-                draw = True)
+    # pcd = file_to_o3d(f'{results_dir}/results/individual_trees/non_trees.las',
+    #             draw = True)
+    # breakpoint()
+    
+    results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR/pipeline/'
+    config_path = f"{results_dir}/tree_learner_config.yaml"
+    config = get_config(config_path)
+    (data, coords, offset_predictions, offset_labels, 
+    semantic_prediction_logits, semantic_labels, 
+    instance_labels, backbone_feats, input_feats, 
+    instance_preds, instance_preds_after_initial_clustering) = read_in_pointwise(config, results_dir)
     breakpoint()
     
+    new_coords = coords[instance_preds_after_initial_clustering==0]
+    preds = instance_preds[instance_preds_after_initial_clustering==0]
+    color_coords_by_preds(new_coords, preds)
+
+    color_coords_by_preds(coords, instance_preds)
+    color_coords_by_preds(coords, instance_preds_after_initial_clustering)
+    breakpoint()
+
     results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR_small/pipeline/'
     pcd = file_to_o3d(f'{results_dir}/WRRR_small.npz',
                 draw = True)
@@ -601,26 +634,4 @@ if __name__ == "__main__":
     # from tree_learn.util import load_data
     # coords = load_data('/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/WRRR/vox/WoodRockyRiver1.npz')[:, :3]
     # instance_preds = np.load('pipeline/results/preds_to_return.npz')['arr_0']
-
-
-    # import open3d as o3d
-    # from matplotlib import pyplot as plt
-    # pcd = o3d.geometry.PointCloud()
-    # pcd.points = o3d.utility.Vector3dVector(coords)
-    # cvar = instance_preds
-    # density_colors = plt.get_cmap('plasma')((cvar - cvar.min()) / (cvar.max() - cvar.min()))
-    # density_colors = density_colors[:, :3]
-    # pcd.colors = o3d.utility.Vector3dVector(density_colors)
-    # # color_continuous_map(pcd, labels)
-    # o3d.visualization.draw_geometries([pcd])
-
-    # for i in np.unique(instance_preds): 
-
-
-    # # cvar = instance_preds
-    # # density_colors = plt.get_cmap('plasma')((cvar - cvar.min()) / (cvar.max() - cvar.min()))
-    # # density_colors = density_colors[:, :3]
-    # pcd.colors = o3d.utility.Vector3dVector(np.vstack([coords.red, coords.blue, coords.green]).T)
-    # # color_continuous_map(pcd, labels)
-    # o3d.visualization.draw_geometries([pcd])
 
