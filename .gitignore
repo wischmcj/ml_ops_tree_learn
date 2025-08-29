@@ -36,7 +36,7 @@ override.tf.json
 .terraformrc
 terraform.rc
 ansible/local_ansible.cfg
-ansible/playbooks/roles/tree_learner/files/collective.npy
+# ansible/playbooks/roles/tree_learner/files/collective.npy
 
 #lidar scans and such
 *.npy
@@ -44,3 +44,6 @@ ansible/playbooks/roles/tree_learner/files/collective.npy
 *.laz
 *.las
 *.pcd
+
+venv/*
+TreeLearn/*
