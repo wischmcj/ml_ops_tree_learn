@@ -12,17 +12,31 @@ import pandas as pd
 import open3d as o3d
 import matplotlib.pyplot as plt
 
+
+
+# ## Setting working dir to allow calling local TreeLearn code
+
+# print("Initial CWD:", os.getcwd())
+# cwd_dir = os.path.basename(os.getcwd())
+# if cwd_dir == 'scripts':
+#     os.chdir('..')
+# elif cwd_dir != 'ml_ops_tree_learn':
+#     print('**** WARNING: Not in ml_ops_tree_learn directory ****')
+
+# import sys
+# test =  os.path.abspath(os.path.join(os.path.dirname(__file__), '..')) + '/TreeLearn'
+# sys.path.insert(0, test)
+
 # A local copy of tree learn is used here to
 #   allow for customizations
-import TreeLearn.tree_learn as tl
-from   TreeLearn.tree_learn.dataset import TreeDataset
-from   TreeLearn.tree_learn.model import TreeLearn
-from   TreeLearn.tree_learn.util import (munch_to_dict, build_dataloader, get_root_logger, load_checkpoint, ensemble, 
+from TreeLearn.tree_learn.util import (munch_to_dict, get_root_logger,
                              get_coords_within_shape, get_hull_buffer, get_hull, get_cluster_means,
-                             propagate_preds, save_treewise, load_data, save_data, make_labels_consecutive, 
-                             get_config, generate_tiles, assign_remaining_points_nearest_neighbor,
-                             get_pointwise_preds, get_instances, propagate_preds_hash_full, propagate_preds_hash_vox)
+                             propagate_preds, save_treewise, load_data, save_data, 
+                             get_config, propagate_preds_hash_full, propagate_preds_hash_vox)
 from numpy import array as arr
+from generate_tiles import prep_config_tiles, generate_tiles
+from TreeLearn.tree_learn.util.data_preparation import SampleGenerator
+
 
 TREE_CLASS_IN_PYTORCH_DATASET = 0
 NON_TREES_LABEL_IN_GROUPING = 0
@@ -32,13 +46,32 @@ START_NUM_PREDS = 1
 INSTANCE_LABEL_IGNORE_IN_RAW_DATA = -1 # label for unlabeled in raw data
 NON_TREE_CLASS_IN_RAW_DATA = 0 # label for non-trees in raw data
 
-## Setting working dir to allow calling local TreeLearn code
-print("Initial CWD:", os.getcwd())
-cwd_dir = os.path.basename(os.getcwd())
-if cwd_dir == 'scripts':
-    os.chdir('..')
-elif cwd_dir != 'ml_ops_tree_learn':
-    print('**** WARNING: Not in ml_ops_tree_learn directory ****')
+# config_by_src_file = {
+#     'wrrr': {
+#         # Output has 6053609 points, run through pipeline to get labels and such 
+#         # has individual tree data saved, doesnt seem to have color data or intensity
+#         'forest_path': '/media/penguaman/data1/ml_ops_data_dir/WRRR/pipeline/forest/WoodRockyRiver1_source.las',
+#         'results_dir': '/media/penguaman/data1/ml_ops_data_dir/WRRR/pipeline/results',
+#         'pw_results_file': '/media/penguaman/data1/ml_ops_data_dir/wrrr/pipeline/results/pointwise_results/pointwise_results.npz',
+#         'documentation_dir': '/media/penguaman/data1/ml_ops_data_dir/WRRR/pipeline/documentation',
+#         'base_dir': '/media/penguaman/data1/ml_ops_data_dir/WRRR/pipeline',
+#         'voxelized_data_dir': '/media/penguaman/data1/ml_ops_data_dir/WRRR/pipeline/forest_voxelized0.05',
+#     }
+#     'wrrr_reduced_4_filtered': {
+#         # This is a reduced version of the pw results file, taking every 4th point
+#         # Colors represent trees not orig colors
+#         'forest_path': '/media/penguaman/data1/ml_ops_data_dir/WRRR/pipeline/forest/WoodRockyRiver1_reduced_4_filtered.npz',
+#     }
+#     'wrrr_source': {
+#         # Original file, 460504222 points
+#         # This is the file that is the most complete for source data (has color and intensity)
+#         'forest_path': '/media/penguaman/code/lidarWoodRockyRiver1.las',
+#     }
+
+#     'wrrr_small': {
+#         # All non-terrain points left uncategorized by orig run
+#         # preserves orig colors
+# }
 
 
 def join_pcds(pcds, config):
@@ -90,6 +123,7 @@ def join_pcds(pcds, config):
 def set_config_dirs(config, override_dir=None):
 
     base_dir = os.path.dirname(os.path.dirname(config.forest_path))
+    config.base_dir = base_dir
     if override_dir:
         old_base_dir = base_dir
         base_dir = override_dir
@@ -250,46 +284,61 @@ def draw_polygon(df):
     df.plot()
     plt.show()
 
-def las_to_attrs(las_file, header=None, terrain_or_veg_only = True):
+def get_attrs(data, header=None, data_format='las', terrain_or_veg_only = True, get_intensity = False):
     print(f'converting las file to attrs')
-    if header is None:
-        header = las_file.header
-    x = las_file.X * header.scales[0] + header.offsets[0]
-    y = las_file.Y * header.scales[1] + header.offsets[1]
-    z = las_file.Z * header.scales[2] + header.offsets[2]
-    red = las_file.red
-    blue = las_file.blue
-    green = las_file.green
-    points = np.vstack((x, y, z)).T
-    colors = np.vstack((red, blue, green)).T
-    print(f'Basic attrs extracted from data')
-    if hasattr(las_file, 'treeID') and hasattr(las_file, 'classification'):
-        print(f'Extracting treeID and classification')
-        treeID = np.array(las_file.treeID)
-        classes = np.array(las_file.classification)
+    if data_format == 'npz' or data_format == 'pts':
+        if header is None:
+            header = {'coords': (0, 3), 'colors': (3, 6), 'labels': (6, 7)}
+        points = data[:, header['coords'][0]:header['coords'][1]].T
+        colors = data[:, header['colors'][0]:header['colors'][1]].T
+        labels = data[:, header['labels'][0]:header['labels'][1]].T
+        data = np.hstack([points,colors, labels])
+        return data
+    elif data_format == 'las':
+        las_file = data
+        if header is None:
+            header = las_file.header
+        x = las_file.X * header.scales[0] + header.offsets[0]
+        y = las_file.Y * header.scales[1] + header.offsets[1]
+        z = las_file.Z * header.scales[2] + header.offsets[2]
+        red = las_file.red
+        blue = las_file.blue
+        green = las_file.green
+        points = np.vstack((x, y, z)).T
+        colors = np.vstack((red, blue, green)).T
+        print(f'Basic attrs extracted from data')
+        if get_intensity:
+            intensity = np.array(las_file.intensity)
+            colors = np.hstack([colors, intensity[:,np.newaxis]])
 
-        if terrain_or_veg_only:
-            tree_mask = treeID != 0
-            non_tree_mask = np.isin(classes, [1, 2]) # terrain or vegetation according to For-Instance labeling convention (https://zenodo.org/records/8287792)
-            unlabeled_mask = np.logical_not(tree_mask) & np.logical_not(non_tree_mask)
-            assert (tree_mask & non_tree_mask & unlabeled_mask).sum() == 0
-            
-            labels = np.ones(len(points))
-            labels[tree_mask] = treeID[tree_mask]
-            labels[non_tree_mask] = NON_TREE_CLASS_IN_RAW_DATA
-            labels[unlabeled_mask] = INSTANCE_LABEL_IGNORE_IN_RAW_DATA
+        if hasattr(las_file, 'treeID') and hasattr(las_file, 'classification'):
+            print(f'Extracting treeID and classification')
+            treeID = np.array(las_file.treeID)
+            classes = np.array(las_file.classification)
+
+            if terrain_or_veg_only:
+                tree_mask = treeID != 0
+                non_tree_mask = np.isin(classes, [1, 2]) # terrain or vegetation according to For-Instance labeling convention (https://zenodo.org/records/8287792)
+                unlabeled_mask = np.logical_not(tree_mask) & np.logical_not(non_tree_mask)
+                assert (tree_mask & non_tree_mask & unlabeled_mask).sum() == 0
+                
+                labels = np.ones(len(points))
+                labels[tree_mask] = treeID[tree_mask]
+                labels[non_tree_mask] = NON_TREE_CLASS_IN_RAW_DATA
+                labels[unlabeled_mask] = INSTANCE_LABEL_IGNORE_IN_RAW_DATA
+            else:
+                labels = np.array(treeID, classes).T
+            labels_by_row = labels[:,np.newaxis]
+
+            data = np.hstack([points,colors, labels_by_row])
+        
         else:
-            labels = np.array(treeID, classes).T
-        labels_by_row = labels[:,np.newaxis]
-
-        data = np.hstack([points,colors, labels_by_row])
-    else:
-        data = np.hstack([points,colors])
-    return points, colors
+            data = np.hstack([points,colors])
+    return data
 
 def load_data_custom(path,
                     npz_attrs = None,
-                    filter_tree_ids = True,
+                    terrain_or_veg_only = True,
                     reduction_factor = 4):
     assert path.endswith('npy') or path.endswith('npz') or path.endswith('las') or path.endswith('laz') or path.endswith('txt')
     if path.endswith('npy'):
@@ -308,7 +357,7 @@ def load_data_custom(path,
                 new_path = path.replace('.las', f'_reduced_{reduction_factor}_filtered.las').replace('.laz', f'_reduced_{reduction_factor}_filtered.laz')    
                 for points in f.chunk_iterator(10_000_000):
                     points =points[::reduction_factor]
-                    chunk_data = las_to_attrs(points, header=f.header)
+                    chunk_data = get_attrs(points, header=f.header, terrain_or_veg_only=terrain_or_veg_only)
                     all_data.append(chunk_data)
                 data = np.vstack(all_data)
                 new_pcd = laspy.create(point_format=f.header.point_format)
@@ -323,7 +372,7 @@ def load_data_custom(path,
                 las_file = laspy.read(path)
             else:
                 las_file = laspy.read(path)
-                data = las_to_attrs(las_file)
+                data = get_attrs(las_file)
                 
         print(f'Extracting attrs from data from {path}')
         
@@ -353,17 +402,18 @@ def to_o3d(coords=None, colors=None, labels=None, las=None):
     # labels = labels.astype(np.int32)
     return pcd
 
-def process_indv_trees():
-    #### processing indv trees
-    for sub_dir, sub_dir_files in metrics['individual_trees'].items():
-        pcds= [file_name_value['pcd'] for _, file_name_value in sub_dir_files.items()]
-        joined = join_pcds(pcds, config)
-    # requested_metrics = ['non_tree_points']
-        o3d.visualization.draw_geometries([joined])
-        o3d.io.write_point_cloud(joined, f'/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/WRRR/pipeline/results/individual_trees/{sub_dir}.las')
+def process_indv_trees(metrics):
+
+    # draw joined trees
+    # for sub_dir, sub_dir_files in metrics['individual_trees'].items():
+    #     pcds= [file_name_value['pcd'] for _, file_name_value in sub_dir_files.items()]
+    #     joined = join_pcds(pcds, config)
+    #     o3d.visualization.draw_geometries([joined])
+    #     o3d.io.write_point_cloud(joined, f'/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/wrrr/pipeline/results/individual_trees/{sub_dir}.las')
     breakpoint()
     
-    pcds = [[file_name_value['pcd'] for file_name, file_name_value in sub_dir_files.items()] for sub_dir, sub_dir_files in metrics['individual_trees'].items()]
+    pcds = [[fname['pcd'] for _, fname in files.items()] 
+                for sub_dir, files in metrics['individual_trees'].items()]
     join_list = [join_pcds(pcds, config) for pcds in pcds]
     for joined in join_list:
         o3d.visualization.draw_geometries(joined)
@@ -373,9 +423,8 @@ def process_indv_trees():
     lengths = [item for sublist in lengths for item in sublist]
     lengths.sort(key=lambda x: x[1])
     import pickle
-    with open('/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/WRRR/pipeline/results/individual_trees/lengths.pkl', 'wb') as f: pickle.dump(lengths, f)
+    with open('/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/wrrr/pipeline/results/individual_trees/lengths.pkl', 'wb') as f: pickle.dump(lengths, f)
     
-
 def load_indv_trees(config,
                     requested_metrics,
                     read_in_filter = lambda data: len(data)>500000,
@@ -394,7 +443,7 @@ def load_indv_trees(config,
     req_sub_dirs = [sd for sd in sub_dirs 
                         if any([sd in metric for metric in requested_metrics]) or 'individual_trees' in requested_metrics]
     file_lists = [list(filter(lambda f: sub_dir in f ,all_files)) for sub_dir in req_sub_dirs]
-    breakpoint()
+
     for files in file_lists:
         pcds = []
         points=[]
@@ -419,9 +468,9 @@ def load_indv_trees(config,
             if len(points)>0 and ( idf==(len(files)-1) or join_cutoff(points)):
                 logger.info(f'{len(points)} points found in {read_files} files')
                 points =  np.asarray(points)
-                coords = points[:, :3]
-                labels = points[:, 3]
-                colors = points[:, 4:7] 
+                coords = data[:, :3]
+                labels = data[:, 3]
+                colors = data[:, 4:7] 
                 if return_pcds:
                     pcd = to_o3d(coords=coords, colors = colors, labels=labels)
                     pcds.append(pcd)
@@ -440,6 +489,7 @@ def load_indv_trees(config,
             indv_tree_metrics[sub_dir]['bounds'] = bounds
             # for idp,pcd in enumerate(pcds):
             #     o3d.io.write_point_cloud(f'{config.indv_tree_dir}/gr_100M_lt_500M_joined_{sub_dir}.pcd',pcds[0])
+    breakpoint()
     return indv_tree_metrics
     
 def load_results(config
@@ -456,6 +506,7 @@ def load_results(config
         'original_forest': (os.path.dirname(config.forest_path),forest_name,['points','labels']),
         'voxelized_forest': (config.voxelized_data_dir,forest_name,None),
         'non_tree_points': (config.indv_tree_dir,'non_trees',['points','labels']),
+        'tiles': (config.sample_generation, config.forest_path, logger, config.save_cfg.return_type)
         # 'voxelized_and_filtered': ['coords' ,'instance_preds'],
         # 'individual_trees': (config.results_dir,'individual_trees',['coords' ,'preds']),
     }  
@@ -483,54 +534,54 @@ def file_to_o3d(file_path,
     new_data = load_data_custom(file_path)
     # Intended to only read in small or large trees
     new_data = np.asarray(new_data)
-    logger.info(f'{file_name=} has shape {new_data.shape}')
+    print(f'{file_name=} has shape {new_data.shape}')
 
     new_labels = new_data[:, 3]
     coords = new_data[:, :3]
     colors = new_data[:, 4:7] 
     labels = new_data[:, 3]
-    logger.info(f'Creating pcd for {file_name}')
+    print(f'Creating pcd for {file_name}')
     pcd = to_o3d(coords=coords, colors = colors, labels=labels)
     if save:
-        logger.info(f'Saving pcd for {file_name}')
+        print(f'Saving pcd for {file_name}')
         o3d.io.write_point_cloud(pcd, f'{file_path_no_ext}.pcd')
     if draw:
-        logger.info(f'Drawing pcd for {file_name}')
+        print(f'Drawing pcd for {file_name}')
         o3d.visualization.draw_geometries([pcd])
     return pcd
 
-def draw_results():
+def configure_and_load_results(data_dir = '/media/penguaman/data/ml_ops_data_dir/', 
+                                target='wrrr',
+                                requested_metrics = ['pw_preds'], 
+                                config_file = 'tree_learner_config.yaml',
+                                filters = {'height': { 'min': 0, 'max': 25}, 
+                                            'points': { 'min': 10000000, 'max': None}}
+                                ):
     from tree_learn.util import get_config
-
-    # results_dir = '/media/penguaman/data/results/epip/pipeline/'
-    results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR/pipeline/'
-    config_path = f"{results_dir}/tree_learner_config.yaml"
+    
+    if data_dir[-1] != '/':
+        data_dir += '/'
+    results_dir = data_dir + f'{target}/pipeline'
+    config_path = f"{results_dir}/{config_file}"
     config = get_config(config_path)
     # Starting dirs 
     set_config_dirs(config, results_dir)
    
     # requested_metrics = ['original_forest','voxelized_forest','individual_trees']
-    # test = load_data_custom(f'{config.indv_tree_dir}'/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/WRRR/pipeline/non_trees.las')
-
     #### Filter options 
     # 25-50 w 100000000 points are all good
     # 25-50 w 10000000 points are all good
-    min_height = 0
-    max_height = 25
+    min_height = filters['height']['min']
+    max_height = filters['height']['max']
     def height_filter(data):
-        '''
-        Returns true if the tree is between min_height and max_height
-        '''
+        ''' Returns true if the tree is between min_height and max_height'''
         meets_min = max(data,key=lambda x: x[2])[2] - min(data,key=lambda x: x[2])[2]>min_height
         meets_max = max(data,key=lambda x: x[2])[2] - min(data,key=lambda x: x[2])[2]<max_height
         return meets_min and meets_max
 
-
-    # min_points = -1
-
-    min_points = 10000000
+    min_points = filters['points']['min']
     # max_points = 100000000
-    max_points = None
+    max_points = filters['points']['max']
     def points_filter(data):
         '''
         Returns true if the tree has more than 10000000 points
@@ -544,28 +595,29 @@ def draw_results():
 
     ## Reading in individual trees
     # ['individual_trees.completely_inside','individual_trees.trunk_base_outside','individual_trees.trunk_base_inside']
-    # requested_metrics = ['individual_trees']
-    requested_metrics = ['individual_trees.completely_inside']
-    # requested_metrics = ['pw_preds']
+    # requested_metrics = ['individual_trees.non_trees']
+    # requested_metrics = ['tiles']
     metrics = load_results(config, requested_metrics,
                             # Determines what fies are read in 
                             read_in_filter = height_filter,
                             join_cutoff = points_filter,
                             return_pcds = False)
-
-    points = [sub_dir.get('points',[]) for sub_dir in metrics['individual_trees'].values()]
-
-    for cat in points:    
-        test = to_o3d(las=cat)
-        o3d.visualization.draw_geometries([test])
-
+    to_return = dict.fromkeys(requested_metrics)
     breakpoint()
-    bounds = [list(sub_dir.get('file_to_o3dbounds',{}).values()) for sub_dir in metrics['individual_trees'].values()]
-    bounds = [item for sublist in bounds for item in sublist]
+    if  'individual_trees' in requested_metrics:
+        points = [sub_dir.get('points',[]) for sub_dir in metrics['individual_trees'].values()]
+        for cat in points:    
+            test = to_o3d(las=cat)
+            o3d.visualization.draw_geometries([test])
+
+    # breakpoint()
+    # bounds = [list(sub_dir.get('file_to_o3dbounds',{}).values()) for sub_dir in metrics['individual_trees'].values()]
+    # bounds = [item for sublist in bounds for item in sublist]
+    # breakpoint()
+    # heights = [b[1][2] - b[0][2] for b in bounds]
+    # tall_idxs = np.where(np.asarray(heights)>10)[0]
     breakpoint()
-    heights = [b[1][2] - b[0][2] for b in bounds]
-    tall_idxs = np.where(np.asarray(heights)>10)[0]
-    breakpoint()
+    return metrics
     
 def read_in_pointwise(config, results_dir):
     data=np.load(f'{results_dir}/results/pointwise_results/pointwise_results.npz')
@@ -582,45 +634,205 @@ def read_in_pointwise(config, results_dir):
     instance_preds_after_initial_clustering = data.get('instance_preds_after_initial_clustering')
     return data, coords, offset_predictions, offset_labels, semantic_prediction_logits, semantic_labels, instance_labels, backbone_feats, input_feats, instance_preds, instance_preds_after_initial_clustering
 
-def color_coords_by_preds(coords, cvar):
+def color_coords_by_preds(coords, cvar=None,cvar_min=None,cvar_max=None, colors=None, return_pcd=False, downsample=None):
     import open3d as o3d
     from matplotlib import pyplot as plt
     pcd = o3d.geometry.PointCloud()
-    pcd.points = o3d.utility.Vector3dVector(coords)
-    cvar = instance_preds
-    density_colors = plt.get_cmap('plasma')((cvar - cvar.min()) / (cvar.max() - cvar.min()))
-    density_colors = density_colors[:, :3]
-    pcd.colors = o3d.utility.Vector3dVector(density_colors)
+    if colors is not None:
+        pcd.points = o3d.utility.Vector3dVector(coords)
+        pcd.colors = o3d.utility.Vector3dVector(colors)
+        if downsample is not None:
+            pcd = pcd.uniform_down_sample(downsample)
+    else:
+        if cvar is not None:
+            if cvar_min is not None and cvar_max is not None:
+                    pcd.points = o3d.utility.Vector3dVector(coords[(cvar<cvar_max) & (cvar>cvar_min)])
+                    cvar = cvar[(cvar<cvar_max) & (cvar>cvar_min)]
+            else:
+                pcd.points = o3d.utility.Vector3dVector(coords)
+                cvar = cvar
+
+            density_colors = plt.get_cmap('plasma')((cvar - cvar.min()) / (cvar.max() - cvar.min()))
+            density_colors = density_colors[:, :3]
+            pcd.colors = o3d.utility.Vector3dVector(density_colors)
+
     # color_continuous_map(pcd, labels)
     o3d.visualization.draw_geometries([pcd])
+    if return_pcd:
+        return pcd
 
+default_features = ['eigenvalue_sum', 'omnivariance', 'eigenentropy', 'anisotropy', 'planarity', 'linearity', 'PCA1', 'PCA2','surface_variation', 'sphericity', 'verticality','nx', 'ny', 'nz', 'number_of_neighbors', 'eigenvalue1', 'eigenvalue2', 'eigenvalue3', 'eigenvector1x', 'eigenvector1y', 'eigenvector1z','eigenvector2x', 'eigenvector2y', 'eigenvector2z', 'eigenvector3x', 'eigenvector3y', 'eigenvector3z']
+
+def read_in_steps_las(config, 
+                    reduction_factor = 2, 
+                    save_fmt = 'npz',
+                    terrain_or_veg_only = True):
+    if config.forest_path.endswith('.pts'):
+        chunksize = 10000000
+        for chunk in pd.read_csv(config.forest_path, delimiter=' ',  chunksize=chunksize):
+            points =chunk[::reduction_factor]
+            try:
+                chunk_data = get_attrs(points, data_format='pts', terrain_or_veg_only=terrain_or_veg_only)
+            except:
+                breakpoint()
+            all_data.append(chunk_data)
+        try:
+            data = np.vstack(all_data)
+        except:
+            breakpoint()
+            print(f'Error stacking data, saving as las')
+    elif config.forest_path.endswith('.npz'):
+        src_data = np.load(config.forest_path)
+        # data = src_data['arr_0'][:,::reduction_factor]
+        # data = src_data['arr_0']
+        new_path = config.forest_path.replace('.las', f'_reduced_{reduction_factor}.{save_fmt}').replace('.laz', f'_reduced_{reduction_factor}.{save_fmt}')    
+        data = np.hstack([src_data['points'], src_data['colors'], src_data['labels'][:,np.newaxis]])
+        data = data[::reduction_factor]
+        breakpoint()
+        if save_fmt == 'npz':
+               try:
+                   np.savez_compressed(new_path, points=data[:, :3], colors=data[:, 3:6], labels=data[:, 6])
+               except:
+                   breakpoint()
+                   print(f'Error saving data, saving as las')
+        # chunksize = 10000000
+        # for i in range(0, src_data.shape[0], chunksize):
+        #     points = src_data.get('points')[i:i + chunksize]
+        #     points = points[::reduction_factor]  
+        #     try:
+        #         chunk_data = get_attrs(points, data_format='npz', terrain_or_veg_only=terrain_or_veg_only)
+        #     except:
+        #         breakpoint()
+        #     all_data.append(chunk_data)
+        # try:
+        #     data = np.vstack(all_data)
+        # except:
+        #     breakpoint()
+        #     print(f'Error stacking data, saving as las')
+    else:
+        with laspy.open(config.forest_path) as f:
+            all_data = []
+            print(f'{f.header.point_count=} points in file, file is too large. reading in every {reduction_factor}th row')
+            new_path = config.forest_path.replace('.las', f'_reduced_{reduction_factor}.{save_fmt}').replace('.laz', f'_reduced_{reduction_factor}.{save_fmt}')    
+        
+            for points in f.chunk_iterator(50_000_000):
+                print(f'{sum([len(pts) for pts in all_data])} points total')
+                points =points[::reduction_factor]
+                chunk_data = get_attrs(points, header=f.header, terrain_or_veg_only=terrain_or_veg_only)
+                all_data.append(chunk_data)
+            try:
+                data = np.vstack(all_data)
+            except:
+                breakpoint()
+                print(f'Error stacking data, saving as las')
+            if save_fmt == 'npz':
+                try:
+                    np.savez_compressed(new_path, points=data[:, :3], colors=data[:, 3:6], labels=data[:, 6])
+                except:
+                    breakpoint()
+                    print(f'Error saving data, saving as las')
+            elif save_fmt == 'las':
+                new_pcd = laspy.create(point_format=f.header.point_format)
+                new_pcd.x = data[:, 0]
+                new_pcd.y = data[:, 1]
+                new_pcd.z = data[:, 2]
+                new_pcd.red = data[:, 3]
+                new_pcd.blue = data[:, 4]
+                new_pcd.green = data[:, 5]
+                new_pcd.write(new_path)
+            config.forest_path = new_path
+        
+    return data
+
+
+def split_to_trees():
+    data = np.load(f'/media/penguaman/tosh2b/lidar_sync/ml_ops_tree_learn/wrrr_small/pipeline/forest/WRRR_small.npz')['arr_0']
+    # data = np.load(f'/media/penguaman/tosh2b/lidar_sync/ml_ops_tree_learn/wrrr_small/pipeline/forest/WRRR_small.npz')
+    coords = data[:, :3]
+    colors = data[:, 3:6]
+    labels = data[:, 6]
+    ulabels = np.unique(labels)
+    datas = [(coords[labels==label],colors[labels==label]) for label in ulabels]
+    for idt, (tree_coords, tree_colors) in enumerate(datas): np.zsave_compressed(f'/media/penguaman/tosh2b/lidar_sync/ml_ops_tree_learn/wrrr_small/pipeline/results/individual_trees/{idt}.npz', points=tree_coords,colors=tree_colors)
 
 if __name__ == "__main__":
-    # results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR/pipeline/'
+    metrics = configure_and_load_results(
+                                data_dir='/media/penguaman/tosh2b/lidar_sync/ml_ops_tree_learn/',
+                                target='unknown',
+                                requested_metrics=['pw_preds'],
+                                config_file='tree_learner_config.yaml')
+
+
+    breakpoint()
+    work_item = 'wrrr'
+    # creating tiles 
+    from tree_learn.util import get_config
+
+    data_dir = '/media/penguaman/tosh2b/lidar_sync/ml_ops_tree_learn/'
+    # data_dir = '/media/penguaman/writable/tree-learn/remote_data/'
+    # results_dir = '/media/penguaman/data/results/epip/pipeline/'
+    results_dir = data_dir + f'{work_item}/pipeline/'
+    config_path = f"{results_dir}/tree_learner_config.yaml"
+    config = get_config(config_path)
+    # Starting dirs
+    config = set_config_dirs(config, results_dir)
+    logger = get_root_logger(os.path.join(results_dir, 'log_pipeline.txt'))
+   
+
+
+    # configure_and_load_results()
+
+
+
+    # # if config.forest_path.endswith('.las'):
+    # config.forest_path = '/media/penguaman/tosh2b/lidar_sync/ml_ops_tree_learn/wrrr/pipeline/forest_voxelized0.1/WoodRockyRiver1_reduced_4_filtered.npz'
+    # data = read_in_steps_las(config, 
+    #                         reduction_factor=10,
+    #                         save_fmt = 'npz',)
+    
+    config.forest_path = '/media/penguaman/tosh2b/lidar_sync/ml_ops_tree_learn/wrrr/pipeline/forest_voxelized0.1/WoodRockyRiver1_reduced_4_filtered.npz'
+    breakpoint()
+    generate_tiles(config.sample_generation, config.forest_path, logger)
+    breakpoint()
+    config.forest_path = '/media/penguaman/data1/ml_ops_data_dir/wrrr_small/pipeline/forest/WRRR_small.npz'
+    
+    data = read_in_steps_las(config, 
+                            reduction_factor=2,
+                            save_fmt = 'npz',)
+    breakpoint()
+    color_coords_by_preds(data[:, :3], colors = data[:, 3:6])
+    breakpoint()
+
+    # Loading and viz results 
+    data=np.load(f'/media/penguaman/data1/ml_ops_data_dir/wrrr_small/pipeline/forest/wrrr_small.npz')
+    coords = data['arr_0'][:, :3]
+    labels = data['arr_0'][:, 3]
+    color_coords_by_preds(coords, labels)
+    # results_dir = '/media/penguaman/writable/tree-learn/remote_data/wrrr/pipeline/'
     
     # pcd = file_to_o3d(f'{results_dir}/results/individual_trees/non_trees.las',
     #             draw = True)
     # breakpoint()
-    
-    results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR/pipeline/'
+    data_dir = '/media/penguaman/data/ml_ops_data_dir/'
+    data_set = 'wrrr'
+    results_dir = data_dir + f'{data_set}/pipeline'
     config_path = f"{results_dir}/tree_learner_config.yaml"
     config = get_config(config_path)
     (data, coords, offset_predictions, offset_labels, 
     semantic_prediction_logits, semantic_labels, 
     instance_labels, backbone_feats, input_feats, 
     instance_preds, instance_preds_after_initial_clustering) = read_in_pointwise(config, results_dir)
-    breakpoint()
-    
-    new_coords = coords[instance_preds_after_initial_clustering==0]
-    preds = instance_preds[instance_preds_after_initial_clustering==0]
-    color_coords_by_preds(new_coords, preds)
 
-    color_coords_by_preds(coords, instance_preds)
-    color_coords_by_preds(coords, instance_preds_after_initial_clustering)
+    verticality = input_feats[:, -1]
+
+    # cvar_min = .01
+    # cvar_max = .1
+    color_coords_by_preds(coords, backbone_feats[:,0])
+    # color_coords_by_preds(coords, instance_preds, filter_func)
     breakpoint()
 
-    results_dir = '/media/penguaman/writable/tree-learn/remote_data/WRRR_small/pipeline/'
-    pcd = file_to_o3d(f'{results_dir}/WRRR_small.npz',
+    results_dir = data_dir + 'wrrr_small/pipeline'
+    pcd = file_to_o3d(f'{results_dir}/wrrr_small.npz',
                 draw = True)
     breakpoint()
     
@@ -632,6 +844,6 @@ if __name__ == "__main__":
 
     # import laspy
     # from tree_learn.util import load_data
-    # coords = load_data('/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/WRRR/vox/WoodRockyRiver1.npz')[:, :3]
+    # coords = load_data('/media/penguaman/code/code/ActualCode/ml_ops_tree_learn/remote_data/wrrr/vox/WoodRockyRiver1.npz')[:, :3]
     # instance_preds = np.load('pipeline/results/preds_to_return.npz')['arr_0']
 
